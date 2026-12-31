@@ -1,0 +1,127 @@
+stages:
+- prepare
+- build
+- package
+- images
+- deliver
+variables:
+  GIT_DEPTH: '30'
+  GIT_STRATEGY: clone
+linux-amd64:
+  stage: build
+  tags:
+  - linux
+  - docker
+  rules:
+  - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"
+  - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+      && $RELEASE_TAG
+  image: golang:1.27-bookworm
+  variables:
+    CGO_ENABLED: '0'
+    GOFLAGS: -mod=readonly
+  script:
+  - |-
+    set -eu
+    export RELEASE_TAG="${CI_COMMIT_TAG:-${RELEASE_TAG:-}}"
+    printf '%s\n' "$RELEASE_TAG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,110}$' || exit 2
+    set -eo pipefail
+    test -n "$MYGO_UPDATER_PRIVATE_KEY"
+    go mod download
+    go run ./tools/ci version
+    go run ./tools/ci build linux/amd64
+    mv dist/release release-files
+    test -n "$(find release-files -type f -size +0c -print -quit)"
+  - sh .gitlab/release/delivery.sh send dist/linux-amd64 release-files
+  artifacts:
+    name: $CI_PROJECT_PATH_SLUG-$CI_COMMIT_SHORT_SHA-linux-amd64
+    expire_in: 14 days
+    paths:
+    - dist/linux-amd64/
+    - release-files/
+    - .delivery/$CI_JOB_ID/
+linux-arm64:
+  stage: build
+  tags:
+  - linux
+  - docker
+  rules:
+  - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"
+  - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+      && $RELEASE_TAG
+  image: golang:1.27-bookworm
+  variables:
+    CGO_ENABLED: '0'
+    GOFLAGS: -mod=readonly
+  script:
+  - |-
+    set -eu
+    export RELEASE_TAG="${CI_COMMIT_TAG:-${RELEASE_TAG:-}}"
+    printf '%s\n' "$RELEASE_TAG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,110}$' || exit 2
+    set -eo pipefail
+    test -n "$MYGO_UPDATER_PRIVATE_KEY"
+    go mod download
+    go run ./tools/ci version
+    go run ./tools/ci build linux/arm64
+    mv dist/release release-files
+    test -n "$(find release-files -type f -size +0c -print -quit)"
+  - sh .gitlab/release/delivery.sh send release-files
+  artifacts:
+    name: $CI_PROJECT_PATH_SLUG-$CI_COMMIT_SHORT_SHA-linux-arm64
+    expire_in: 14 days
+    paths:
+    - release-files/
+    - .delivery/$CI_JOB_ID/
+arch-package:
+  stage: package
+  tags:
+  - linux
+  - docker
+  rules:
+  - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"
+  - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+      && $RELEASE_TAG
+  image: archlinux:base-devel
+  needs:
+  - linux-amd64
+  script:
+  - sh .gitlab/release/delivery.sh receive
+  - |-
+    set -eu
+    export RELEASE_TAG="${CI_COMMIT_TAG:-${RELEASE_TAG:-}}"
+    printf '%s\n' "$RELEASE_TAG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,110}$' || exit 2
+    set -eo pipefail
+    useradd --create-home builder
+    cp -a dist/linux-amd64 /tmp/pkg
+    chown -R builder:builder /tmp/pkg
+    su builder -c 'cd /tmp/pkg && makepkg --nodeps --clean --noconfirm'
+    rm -f release-files/SHA256SUMS-linux-amd64.txt
+    mkdir -p packages
+    cp /tmp/pkg/arcmd-*.pkg.tar.zst packages/
+    mv release-files built-linux
+    mv packages release-files
+    test -n "$(find release-files -type f -size +0c -print -quit)"
+  - sh .gitlab/release/delivery.sh send release-files
+  artifacts:
+    name: $CI_PROJECT_PATH_SLUG-$CI_COMMIT_SHORT_SHA-arch-package
+    expire_in: 14 days
+    paths:
+    - release-files/
+    - .delivery/$CI_JOB_ID/
+windows:
+  stage: build
+  tags:
+  - windows
+  - powershell
+  rules:
+  - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"
+  - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+      && $RELEASE_TAG
+  script:
+  - '& (Join-Path $env:CI_PROJECT_DIR ''.gitlab/release/windows.ps1'')'
+  artifacts:
+    name: $CI_PROJECT_PATH_SLUG-$CI_COMMIT_SHORT_SHA-windows
+    expire_in: 14 days
+    paths:
+    - release-files/
+    - .delivery/$CI_JOB_ID/
