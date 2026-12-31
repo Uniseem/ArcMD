@@ -21,6 +21,8 @@ function Check-Exit { if ($LASTEXITCODE -ne 0) { throw "Command failed ($LASTEXI
 if (!(Get-Command go -ErrorAction SilentlyContinue)) { throw 'Windows runner requires go on PATH' }
 New-Item -ItemType Directory -Force release-files | Out-Null
 if (!$env:MYGO_UPDATER_PRIVATE_KEY) { throw 'MYGO_UPDATER_PRIVATE_KEY is required' }
+$env:GITHUB_REF_TYPE = 'tag'
+$env:GITHUB_REF_NAME = $env:RELEASE_TAG
 $env:CGO_ENABLED = '0'
 go run ./tools/ci build windows/amd64
 Check-Exit
