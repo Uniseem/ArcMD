@@ -1,0 +1,244 @@
+name: Release
+'on':
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        type: string
+        required: false
+        description: Version to build
+      check_tools:
+        type: string
+        required: false
+        description: 1 = runner self-test only
+      push_images:
+        type: string
+        required: false
+        description: 1 = publish registry images
+      manual_job:
+        type: string
+        required: false
+        description: Optional job name (npm-publish or development)
+  push:
+    tags:
+    - v*
+permissions:
+  contents: read
+jobs:
+  linux-amd64:
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag
+      != '' && inputs.check_tools != '1') }}
+    runs-on: bero-linux
+    container:
+      image: golang:1.27-bookworm
+    env:
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+      CI_PROJECT_DIR: ${{ github.workspace }}
+      CI_COMMIT_SHA: ${{ github.sha }}
+      CI_COMMIT_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+      CI_PIPELINE_ID: ${{ github.run_id }}
+      CI_JOB_NAME: linux-amd64
+      CI_JOB_ID: ${{ github.run_id }}-linux-amd64
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag || '' }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 30
+        persist-credentials: false
+    - name: linux-amd64
+      shell: bash
+      run: |-
+        set -e
+        export CI_COMMIT_SHORT_SHA="$(printf %.8s "$CI_COMMIT_SHA")"
+        set -eu
+        export RELEASE_TAG="${CI_COMMIT_TAG:-${RELEASE_TAG:-}}"
+        printf '%s\n' "$RELEASE_TAG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,110}$' || exit 2
+        set -eo pipefail
+        test -n "$MYGO_UPDATER_PRIVATE_KEY"
+        export GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$RELEASE_TAG"
+        go mod download
+        go run ./tools/ci version
+        go run ./tools/ci build linux/amd64
+        mv dist/release release-files
+        test -n "$(find release-files -type f -size +0c -print -quit)"
+    - name: Package output
+      shell: bash
+      run: |-
+        set -eu
+        mkdir -p .handoff
+        tar -czf .handoff/bundle.tar.gz dist/linux-amd64/ release-files/
+        printf "%s" "$CI_COMMIT_SHA" >.handoff/commit
+        printf "%s" "$RELEASE_TAG" >.handoff/tag
+        sha256sum .handoff/bundle.tar.gz | cut -d" " -f1 >.handoff/sha256
+    - uses: actions/upload-artifact@v4
+      with:
+        name: linux-amd64
+        path: .handoff/
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0
+        include-hidden-files: true
+  linux-arm64:
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag
+      != '' && inputs.check_tools != '1') }}
+    runs-on: bero-linux
+    container:
+      image: golang:1.27-bookworm
+    env:
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+      CI_PROJECT_DIR: ${{ github.workspace }}
+      CI_COMMIT_SHA: ${{ github.sha }}
+      CI_COMMIT_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+      CI_PIPELINE_ID: ${{ github.run_id }}
+      CI_JOB_NAME: linux-arm64
+      CI_JOB_ID: ${{ github.run_id }}-linux-arm64
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag || '' }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 30
+        persist-credentials: false
+    - name: linux-arm64
+      shell: bash
+      run: |-
+        set -e
+        export CI_COMMIT_SHORT_SHA="$(printf %.8s "$CI_COMMIT_SHA")"
+        set -eu
+        export RELEASE_TAG="${CI_COMMIT_TAG:-${RELEASE_TAG:-}}"
+        printf '%s\n' "$RELEASE_TAG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,110}$' || exit 2
+        set -eo pipefail
+        test -n "$MYGO_UPDATER_PRIVATE_KEY"
+        export GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$RELEASE_TAG"
+        go mod download
+        go run ./tools/ci version
+        go run ./tools/ci build linux/arm64
+        mv dist/release release-files
+        test -n "$(find release-files -type f -size +0c -print -quit)"
+    - name: Package output
+      shell: bash
+      run: |-
+        set -eu
+        mkdir -p .handoff
+        tar -czf .handoff/bundle.tar.gz release-files/
+        printf "%s" "$CI_COMMIT_SHA" >.handoff/commit
+        printf "%s" "$RELEASE_TAG" >.handoff/tag
+        sha256sum .handoff/bundle.tar.gz | cut -d" " -f1 >.handoff/sha256
+    - uses: actions/upload-artifact@v4
+      with:
+        name: linux-arm64
+        path: .handoff/
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0
+        include-hidden-files: true
+  arch-package:
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag
+      != '' && inputs.check_tools != '1') }}
+    runs-on: bero-linux
+    needs:
+    - linux-amd64
+    container:
+      image: archlinux:base-devel
+    env:
+      CI_PROJECT_DIR: ${{ github.workspace }}
+      CI_COMMIT_SHA: ${{ github.sha }}
+      CI_COMMIT_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+      CI_PIPELINE_ID: ${{ github.run_id }}
+      CI_JOB_NAME: arch-package
+      CI_JOB_ID: ${{ github.run_id }}-arch-package
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag || '' }}
+    steps:
+    - run: pacman -Sy --noconfirm --needed git tar gzip
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 30
+        persist-credentials: false
+    - uses: actions/download-artifact@v4
+      with:
+        name: linux-amd64
+        path: .upstream/linux-amd64
+    - run: tar -xzf .upstream/linux-amd64/bundle.tar.gz
+    - name: arch-package
+      shell: bash
+      run: |-
+        set -e
+        export CI_COMMIT_SHORT_SHA="$(printf %.8s "$CI_COMMIT_SHA")"
+        set -eu
+        export RELEASE_TAG="${CI_COMMIT_TAG:-${RELEASE_TAG:-}}"
+        printf '%s\n' "$RELEASE_TAG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,110}$' || exit 2
+        set -eo pipefail
+        useradd --create-home builder
+        cp -a dist/linux-amd64 /tmp/pkg
+        chown -R builder:builder /tmp/pkg
+        su builder -c 'cd /tmp/pkg && makepkg --nodeps --clean --noconfirm'
+        rm -f release-files/SHA256SUMS-linux-amd64.txt
+        mkdir -p packages
+        cp /tmp/pkg/arcmd-*.pkg.tar.zst packages/
+        mv release-files built-linux
+        mv packages release-files
+        test -n "$(find release-files -type f -size +0c -print -quit)"
+    - name: Package output
+      shell: bash
+      run: |-
+        set -eu
+        mkdir -p .handoff
+        tar -czf .handoff/bundle.tar.gz release-files/
+        printf "%s" "$CI_COMMIT_SHA" >.handoff/commit
+        printf "%s" "$RELEASE_TAG" >.handoff/tag
+        sha256sum .handoff/bundle.tar.gz | cut -d" " -f1 >.handoff/sha256
+    - uses: actions/upload-artifact@v4
+      with:
+        name: arch-package
+        path: .handoff/
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0
+        include-hidden-files: true
+  windows:
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag
+      != '' && inputs.check_tools != '1') }}
+    runs-on: nl-windows
+    env:
+      CI_PROJECT_DIR: ${{ github.workspace }}
+      CI_COMMIT_SHA: ${{ github.sha }}
+      CI_COMMIT_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+      CI_PIPELINE_ID: ${{ github.run_id }}
+      CI_JOB_NAME: windows
+      CI_JOB_ID: ${{ github.run_id }}-windows
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag || '' }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY }}
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+      GHCR_USER: ${{ secrets.GHCR_USER }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 30
+        persist-credentials: false
+    - name: windows
+      shell: pwsh
+      run: '& (Join-Path $env:CI_PROJECT_DIR ''.gitea/release/windows.ps1'')'
+    - name: Package output
+      shell: pwsh
+      run: |-
+        $ErrorActionPreference='Stop'
+        New-Item -ItemType Directory -Force .handoff | Out-Null
+        tar.exe -czf .handoff/bundle.tar.gz release-files
+        if ($LASTEXITCODE) { throw 'tar failed' }
+        Set-Content .handoff/commit $env:CI_COMMIT_SHA -Encoding ascii
+        Set-Content .handoff/tag $env:RELEASE_TAG -Encoding ascii
+        Set-Content .handoff/sha256 (Get-FileHash .handoff/bundle.tar.gz).Hash -Encoding ascii
+    - uses: actions/upload-artifact@v4
+      with:
+        name: windows
+        path: .handoff/
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0
+        include-hidden-files: true
